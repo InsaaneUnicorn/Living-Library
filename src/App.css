@@ -1,3 +1,5 @@
+/* Navigation and page controls -------------------------------------------- */
+
 .catalog-nav {
   position: sticky;
   top: 0;
@@ -33,6 +35,8 @@
   min-width: 0;
 }
 
+/* Give the toolbar, drawers, and binder actions the same base controls.
+   Drawer and mobile rules below adjust their size for touch. */
 .catalog-nav input,
 .catalog-nav button,
 .catalog-filters :is(input:not([type='checkbox']), select, button, summary),
@@ -102,6 +106,8 @@
   background: var(--site-field);
 }
 
+/* Main content and side drawers ------------------------------------------ */
+
 .catalog-main {
   --catalog-gutter: clamp(0.5rem, 3vw, 1.75rem);
   flex: 1;
@@ -125,6 +131,7 @@
   display: flex;
   align-items: center;
   gap: 0.65rem;
+  /* Offset the main area's padding to place the tab against the left edge. */
   margin: 0 0 1rem calc(-1 * var(--catalog-gutter));
   padding: 0.4rem 0.85rem;
   border-inline-start: 0;
@@ -196,6 +203,7 @@
   font-size: 1.125rem;
 }
 
+/* Keep the header visible while the filter form or binder list scrolls. */
 .side-drawer > .catalog-filters {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -244,6 +252,8 @@
   }
 }
 
+/* Status messages and binder management ----------------------------------- */
+
 .catalog-status {
   display: flex;
   flex-wrap: wrap;
@@ -281,12 +291,31 @@
   gap: 0.3rem;
 }
 
+/* The divider groups the two destructive actions below routine binder tools. */
+.binder-removal-actions {
+  display: grid;
+  gap: 0.5rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--site-border);
+}
+
+.binder-removal-actions .danger-action:not(:disabled),
+.removal-dialog .danger-action {
+  color: var(--site-danger);
+}
+
+.binder-removal-actions button:disabled,
+.binder-selection button:disabled {
+  opacity: 0.45;
+}
+
 .language-filter summary,
 .catalog-filters button:not(:disabled),
 .binder-selection button:not(:disabled) {
   cursor: pointer;
 }
 
+/* Limit the expanded language checklist so other filters stay within reach. */
 .language-options {
   display: grid;
   gap: 0.3rem;
@@ -313,12 +342,15 @@
   color: #ffb9b0;
 }
 
+/* Binder layout ---------------------------------------------------------- */
+
 .binder-viewport {
   margin-top: 0.85rem;
   overflow-x: auto;
 }
 
 .binder {
+  /* The spread, sheets, and page-turn layers share these dimensions. */
   --pocket-gap: clamp(0.2rem, 1vw, 0.7rem);
   --spine: clamp(0.35rem, 2.5vw, 1.6rem);
   --binder-padding: clamp(0.6rem, 2vw, 1.3rem);
@@ -334,6 +366,7 @@
 }
 
 .binder-sheet {
+  /* Equal-width sheets can shrink even when a card has a long name. */
   display: flex;
   flex: 1 1 0;
   min-width: 0;
@@ -350,6 +383,10 @@
   gap: var(--pocket-gap);
 }
 
+/* Page-turn animation ---------------------------------------------------- */
+
+/* Both temporary layers cover exactly one sheet. The underlay keeps the old
+   page visible beneath the rotating sheet as the new spread is revealed. */
 .binder-turn,
 .binder-turn-underlay {
   position: absolute;
@@ -377,6 +414,7 @@
   animation: flip-binder-page 620ms cubic-bezier(0.42, 0, 0.3, 1) both;
 }
 
+/* Pivot each sheet around the center of the gap between the pages. */
 .binder-turn[data-side='0'] {
   --turn-angle: 180deg;
   transform-origin: calc(100% + var(--spine) / 2) center;
@@ -387,6 +425,7 @@
   transform-origin: calc(0px - var(--spine) / 2) center;
 }
 
+/* The front and back share a plane, and only the face toward the reader shows. */
 .binder-turn-face {
   position: absolute;
   inset: 0;
@@ -400,6 +439,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .binder-turn {
+    /* A short animation still fires the event that removes the turn layers. */
     animation-duration: 1ms;
   }
 }
@@ -413,6 +453,8 @@
     transform: rotateY(var(--turn-angle));
   }
 }
+
+/* Card pockets and selection --------------------------------------------- */
 
 .card-pocket {
   position: relative;
@@ -434,6 +476,7 @@
   object-fit: cover;
 }
 
+/* A transparent button makes the entire pocket clickable and focusable. */
 .pocket-control {
   position: absolute;
   inset: 0;
@@ -469,6 +512,30 @@
   background: rgb(188 171 255 / 12%);
 }
 
+/* In multi-select mode the corner marker shows the state of occupied pockets.
+   React sets aria-pressed on the same button for assistive technology. */
+.pocket-selection-mark {
+  position: absolute;
+  top: 0.25rem;
+  left: 0.25rem;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 1.25rem;
+  height: 1.25rem;
+  border: 1px solid #bcabff;
+  border-radius: 0.25rem;
+  background: #191a23;
+  font-size: 0.9rem;
+  line-height: 1;
+}
+
+.pocket-control[aria-pressed='true'] .pocket-selection-mark {
+  background: #bcabff;
+  color: #191a23;
+}
+
+/* The card name and printing are visible when artwork is missing. */
 .card-pocket figcaption {
   position: absolute;
   inset: 0;
@@ -484,6 +551,10 @@
   line-height: 1.2;
 }
 
+/* Site theme colors ------------------------------------------------------ */
+
+/* The app defines the default palette. Each site theme overrides these
+   variables so controls and dialogs inherit the active colors. */
 .library-app {
   --site-nav: #171820;
   --site-bg: #111218;
@@ -493,6 +564,7 @@
   --site-border: #464858;
   --site-active: #393252;
   --site-hover: #35374b;
+  --site-danger: #ffb9b0;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -510,6 +582,7 @@
   --site-border: #a89aaa;
   --site-active: #e0d1ef;
   --site-hover: #ece0f3;
+  --site-danger: #982f2b;
   color-scheme: light;
 }
 
@@ -524,6 +597,10 @@
   --site-hover: #395549;
 }
 
+/* Binder theme and spine ------------------------------------------------- */
+
+/* Binder colors are independent of the site theme. The case frames the
+   spread, the leaf is the page surface, and the trim draws the binding. */
 .binder {
   --binder-case: #181922;
   --binder-leaf: #20222d;
@@ -555,6 +632,7 @@
   border-color: var(--binder-edge);
 }
 
+/* Draw the decorative binding down the middle of an open spread. */
 .binder[data-binding='stitched']:not(.binder-closed)::before,
 .binder[data-binding='rings']:not(.binder-closed)::before {
   position: absolute;
@@ -581,6 +659,8 @@
   );
 }
 
+/* Binder covers ---------------------------------------------------------- */
+
 .binder-closed {
   width: min(100%, 36rem);
   margin-inline: auto;
@@ -600,6 +680,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .binder-cover {
+    /* Front and back covers swing in from opposite edges. */
     --cover-angle: -54deg;
     transform-origin: left center;
     animation: settle-cover 420ms cubic-bezier(0.25, 0.65, 0.3, 1) both;
@@ -661,6 +742,7 @@
   );
 }
 
+/* Settings supplies the sticker's position. Center it on that point. */
 .cover-sticker {
   position: absolute;
   z-index: 1;
@@ -692,6 +774,9 @@
   filter: drop-shadow(0 2px 3px #0006);
 }
 
+/* Shared dialog container ------------------------------------------------ */
+
+/* Settings, card details, and removal confirmations use this base. */
 .settings-dialog {
   box-sizing: border-box;
   width: min(40rem, calc(100% - 2rem));
@@ -708,6 +793,8 @@
 .settings-dialog::backdrop {
   background: rgb(0 0 0 / 62%);
 }
+
+/* Card details dialog ---------------------------------------------------- */
 
 .card-preview {
   width: min(48rem, calc(100% - 2rem));
@@ -747,6 +834,7 @@
   position: relative;
   display: grid;
   place-items: center;
+  /* Convert the height limit to a width using the card's aspect ratio. */
   width: min(100%, calc(56vh * 63 / 88));
   margin-inline: auto;
   aspect-ratio: 63 / 88;
@@ -784,6 +872,7 @@
   margin-top: 0.75rem;
 }
 
+/* The foil badge sits above the pocket while clicks reach its button. */
 .foil-badge {
   position: absolute;
   top: 0.25rem;
@@ -814,6 +903,28 @@
 .settings-dialog h2 {
   color: inherit;
 }
+
+/* Removal confirmation --------------------------------------------------- */
+
+.removal-dialog {
+  width: min(26rem, calc(100% - 2rem));
+  overflow-wrap: anywhere;
+}
+
+.removal-dialog h2 {
+  margin-top: 0;
+}
+
+.removal-dialog button {
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.removal-dialog button:hover {
+  background: var(--site-hover);
+}
+
+/* Settings fields and shared dialog buttons ------------------------------- */
 
 .settings-dialog fieldset {
   display: flex;
@@ -851,6 +962,7 @@
   gap: 0.5rem;
 }
 
+/* Full-width lists start on a new row within wrapping fieldsets. */
 .sort-priority-list {
   flex-basis: 100%;
   margin: 0;
@@ -904,12 +1016,15 @@
   border-radius: 0.25rem;
 }
 
+/* Narrow screens --------------------------------------------------------- */
+
 @media (max-width: 35rem) {
   .catalog-nav {
     position: static;
   }
 
   .binder:not(.binder-closed) {
+    /* Stack the pages so pockets have room across the screen. */
     flex-direction: column;
   }
 
@@ -917,6 +1032,7 @@
     display: none;
   }
 
+  /* Keep the most-used controls large enough to tap. */
   .catalog-nav button,
   .page-jump input,
   .page-controls button,

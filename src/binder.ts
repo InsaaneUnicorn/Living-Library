@@ -9,10 +9,12 @@ export const binderSpreadSize = binderPageSize * binderPagesPerSpread
 
 export type View = 'catalog' | 'binder'
 export type OwnedFinish = 'foil' | 'nonfoil' | 'unspecified'
+// A collection ID identifies the owned copy. The saved slot lets the worker detect a move after selection.
 export type SelectionTarget = { slot: number; collectionId: number }
 export const defaultBinderId = 'main'
 export type SavedBinder = { id: string; name: string }
 type BinderLayout = { pageSize: number; binderSorting: BinderSorting }
+export type BinderRemoval = { type: 'clear-binder' | 'delete-binder'; binderId: string }
 
 export const binderSortFields = {
   tag: 'Tag', name: 'Name', type: 'Card type', color: 'Mana color', mana: 'Mana value', set: 'Set',
@@ -70,6 +72,8 @@ export type CatalogRequest =
   | ({ type: 'create-binder'; name: string } & BinderLayout)
   | ({ type: 'switch-binder'; binderId: string } & BinderLayout)
   | { type: 'rename-binder'; name: string }
+  | { type: 'clear-binder'; binderId: string }
+  | { type: 'delete-binder'; binderId: string; nextBinder?: { id: string } & BinderLayout }
   | { type: 'export-binder'; binderId: string; format: BinderFileFormat; preferences: Preferences }
   | { type: 'import-binder'; binderId: string; file: BinderFile }
   | { type: 'view'; view: View }

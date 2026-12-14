@@ -1,7 +1,7 @@
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm'
 import type { Database } from '@sqlite.org/sqlite-wasm'
 import { binderSpreadSize, defaultBinderId, defaultBinderSorting, defaultFilters } from './binder'
-import type { BinderFilters, BinderSortRule, CatalogRequest, OwnedFinish, PrintingDetails, View } from './binder'
+import type { BinderFilters, BinderRemoval, BinderSortRule, CatalogRequest, OwnedFinish, PrintingDetails, View } from './binder'
 import type { BinderFile, BinderFileCard } from './binderTransfer'
 
 type ImageUris = Record<string, string>
@@ -71,13 +71,15 @@ async function openCatalog() {
   const { OpfsSAHPoolDb } = await sqlite.installOpfsSAHPoolVfs(poolOptions)
   const collection = new OpfsSAHPoolDb('/collection.sqlite3')
   try {
+    // Seed an empty database without recreating a starter binder the user has deleted.
     collection.exec(`
       PRAGMA foreign_keys = ON;
       CREATE TABLE IF NOT EXISTS saved_binders (
         id TEXT PRIMARY KEY NOT NULL,
         name TEXT NOT NULL
       );
-      INSERT OR IGNORE INTO saved_binders (id, name) VALUES ('main', 'My Binder');
+      INSERT INTO saved_binders (id, name)
+        SELECT 'main', 'My Binder' WHERE NOT EXISTS (SELECT 1 FROM saved_binders);
       CREATE TABLE IF NOT EXISTS collection_entries (
         id INTEGER PRIMARY KEY,
         scryfall_id TEXT NOT NULL,
@@ -585,6 +587,17 @@ function reserveNextSpread(collection: Database) {
   })
 }
 
+// Occupied slots can extend the binder past its saved reserve. Record that size before removing cards.
+function preserveBinderSpreads(collection: Database) {
+  const spreads = Math.floor(lastBinderSlot(collection) / binderSpreadCapacity) + 1
+  if (spreads < 1) return
+  collection.exec({
+    sql: `INSERT INTO binder_page_reserve (binder, spreads) VALUES (?, ?)
+          ON CONFLICT(binder) DO UPDATE SET spreads = max(spreads, excluded.spreads)`,
+    bind: [activeBinderId, spreads],
+  })
+}
+
 function editBinder({ catalog, collection }: Awaited<ReturnType<typeof openCatalog>>,
   request: Extract<CatalogRequest, { type: 'place' | 'move' }>) {
   const { slot } = request
@@ -628,17 +641,10 @@ function updateSelectedCards(collection: Database, request: Extract<CatalogReque
   }
 
   collection.transaction(() => {
-    if (request.type === 'remove') {
-      // Keep the existing spreads even when their last occupied pocket is emptied.
-      const spreads = Math.floor(lastBinderSlot(collection) / binderSpreadCapacity) + 1
-      collection.exec({
-        sql: `INSERT INTO binder_page_reserve (binder, spreads) VALUES (?, ?)
-              ON CONFLICT(binder) DO UPDATE SET spreads = max(spreads, excluded.spreads)`,
-        bind: [activeBinderId, spreads],
-      })
-    }
+    if (request.type === 'remove') preserveBinderSpreads(collection)
     for (const { slot, collectionId } of request.targets) {
       const bind = [collectionId, activeBinderId, slot]
+      // A stale target aborts the whole batch, including changes to earlier cards in the loop.
       const matches = collection.selectValue(
         'SELECT id FROM collection_entries WHERE id = ? AND binder = ? AND slot = ?', bind,
       )
@@ -653,6 +659,42 @@ function updateSelectedCards(collection: Database, request: Extract<CatalogReque
       }
     }
   })
+}
+
+function removeBinderCards(collection: Database, request: Extract<CatalogRequest, BinderRemoval>) {
+  const { binderId } = request
+  // The confirmation names a specific binder. Recheck it before making any changes.
+  if (binderId !== activeBinderId) throw new Error('The active binder has changed. Try again from My Binders.')
+
+  const nextBinderId = collection.transaction(() => {
+    if (request.type === 'clear-binder') preserveBinderSpreads(collection)
+    // Delete even unplaced and filtered-out copies. SQLite cascades the deletion to their tags.
+    collection.exec({ sql: 'DELETE FROM collection_entries WHERE binder = ?', bind: [binderId] })
+    if (request.type === 'clear-binder') return binderId
+
+    collection.exec({ sql: 'DELETE FROM binder_page_reserve WHERE binder = ?', bind: [binderId] })
+    collection.exec({ sql: 'DELETE FROM saved_binders WHERE id = ?', bind: [binderId] })
+    if (request.nextBinder) {
+      const next = collection.selectValue('SELECT id FROM saved_binders WHERE id = ?', [request.nextBinder.id])
+      if (typeof next !== 'string') throw new Error('The next binder could not be found. Try again from My Binders.')
+      return next
+    }
+
+    // Replace the last binder in the same transaction. A new ID gives it fresh preferences.
+    const id = crypto.randomUUID()
+    collection.exec({ sql: 'INSERT INTO saved_binders (id, name) VALUES (?, ?)', bind: [id, 'My Binder'] })
+    return id
+  })
+
+  // Reset the affected binder's view after commit. Other binders keep their remembered pages.
+  binderPages.delete(binderId)
+  binderFilters = null
+  if (request.type === 'delete-binder') {
+    activeBinderId = nextBinderId
+    binderSpreadCapacity = request.nextBinder ? request.nextBinder.pageSize * 2 : binderSpreadSize
+    binderSorting = request.nextBinder?.binderSorting ?? defaultBinderSorting
+  }
+  if (view === 'binder') activePage = binderPages.get(activeBinderId) ?? 0
 }
 
 function exportBinder(collection: Database, request: Extract<CatalogRequest, { type: 'export-binder' }>): BinderFile {
@@ -696,7 +738,7 @@ function importBinder(collection: Database, binderId: string, file: BinderFile) 
   })
 }
 
-function publishResults(db: Awaited<ReturnType<typeof openCatalog>>, edited = false) {
+function publishResults(db: Awaited<ReturnType<typeof openCatalog>>, edited = false, binderRemoval?: BinderRemoval) {
   const capacity = view === 'binder' ? binderSpreadCapacity : binderSpreadSize
   const offset = activePage * capacity
   let matchCount: number | null = null
@@ -726,8 +768,12 @@ function publishResults(db: Awaited<ReturnType<typeof openCatalog>>, edited = fa
     'SELECT spreads FROM binder_page_reserve WHERE binder = ?', [activeBinderId],
   ) ?? 1)
   self.postMessage({
-    type: 'results',
+    type: 'results', binderRemoval,
     view, languages, edited, lastSlot, reservedSpreads,
+    // A binder can contain imported cards without assigned slots even when every pocket is empty.
+    hasBinderCards: lastSlot >= 0 || db.collection.selectValue(
+      'SELECT 1 FROM collection_entries WHERE binder = ? LIMIT 1', [activeBinderId],
+    ) != null,
     activeBinderId,
     binders: db.collection.selectObjects('SELECT id, name FROM saved_binders ORDER BY rowid'),
     rows: rows.slice(0, capacity),
@@ -820,6 +866,11 @@ self.onmessage = async ({ data }: MessageEvent<CatalogRequest>) => {
       publishResults(db, true)
       return
     }
+    if (data.type === 'clear-binder' || data.type === 'delete-binder') {
+      removeBinderCards(db.collection, data)
+      publishResults(db, true, { type: data.type, binderId: data.binderId })
+      return
+    }
     if (data.type === 'place' || data.type === 'move') {
       editBinder(db, data)
       publishResults(db, true)
@@ -837,11 +888,13 @@ self.onmessage = async ({ data }: MessageEvent<CatalogRequest>) => {
       db.collection.exec({ sql: 'INSERT INTO saved_binders (id, name) VALUES (?, ?)', bind: [id, name] })
       activeBinderId = id
     }
+    let fallbackBinder = false
     if (data.type === 'switch-binder' || data.type === 'load') {
       const id = data.binderId ?? defaultBinderId
       if (db.collection.selectValue('SELECT id FROM saved_binders WHERE id = ?', [id]) == null) {
         if (data.type === 'switch-binder') throw new Error('This binder could not be found.')
-        activeBinderId = defaultBinderId
+        activeBinderId = String(db.collection.selectValue('SELECT id FROM saved_binders ORDER BY rowid LIMIT 1'))
+        fallbackBinder = true
       } else {
         activeBinderId = id
       }
@@ -868,7 +921,8 @@ self.onmessage = async ({ data }: MessageEvent<CatalogRequest>) => {
       }
       const size = data.pageSize ?? 0
       if (Number.isInteger(size) && size >= 4 && size <= 16) binderSpreadCapacity = size * 2
-      reserveNextSpread(db.collection)
+      // On a fallback, wait for the renderer to send this binder's layout before reserving pages.
+      if (!fallbackBinder) reserveNextSpread(db.collection)
       binderPages.delete(activeBinderId)
     }
     if (data.type === 'view') {

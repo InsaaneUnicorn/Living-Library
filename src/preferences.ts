@@ -44,6 +44,7 @@ export function saveActiveBinder(id: string) {
 }
 
 function preferencesKey(id: string) {
+  // Keep the original binder's settings under the key used before multiple binders were supported.
   return id === defaultBinderId ? storageKey : `${storageKey}:${id}`
 }
 
@@ -60,11 +61,12 @@ export function savePreferences(preferences: Preferences, id = defaultBinderId) 
   localStorage.setItem(preferencesKey(id), JSON.stringify(preferences))
 }
 
-export function removeImportedPreferences(id: string) {
+// Discard settings for a deleted binder or a failed import.
+export function removeBinderPreferences(id: string) {
   try {
     localStorage.removeItem(preferencesKey(id))
   } catch {
-    // A failed import's unused settings do not affect any saved binder.
+    // Unused settings do not affect any saved binder.
   }
 }
 

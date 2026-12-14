@@ -75,8 +75,13 @@ See [Chrome’s web app instructions for Android](https://support.google.com/chr
   select an empty or occupied pocket to move or swap it.
 - Select an occupied pocket for **Card Details**, **Tag Card**, or
   **Remove Card**. Use **Select Cards** to select copies across spreads and
-  **Add Tag** or **Remove Selected** to act on them together. Removal asks
-  for confirmation.
+  filtered results. Click cards individually or use **Select All on Spread**
+  (**Select All on Page** in filtered results), then choose **Add Tag** or
+  **Remove Selected**. Removal asks for confirmation.
+- In **My Binders**, use **Remove All Cards** to empty the active binder and
+  keep its settings and pages. Use **Delete Binder** to delete it and all its
+  cards. Both actions ask for confirmation. Deleting your last binder opens a
+  new, empty binder.
 
 ### Search, filter, and sort
 

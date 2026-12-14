@@ -1,9 +1,9 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import { binderColumns, binderPageSize, binderPagesPerSpread, binderRows, binderSpreadSize, defaultBinderFilters, defaultFilters, legalityFormatNames } from './binder'
-import type { BinderFilters, CatalogFilters, CatalogRequest, OwnedFinish, PrintingDetails, SavedBinder, SelectionTarget, View } from './binder'
+import type { BinderFilters, BinderRemoval, CatalogFilters, CatalogRequest, OwnedFinish, PrintingDetails, SavedBinder, SelectionTarget, View } from './binder'
 import { BinderCover, Settings } from './Settings'
-import { defaultPreferences, readActiveBinder, readPreferences, removeImportedPreferences, saveActiveBinder, savePreferences } from './preferences'
+import { defaultPreferences, readActiveBinder, readPreferences, removeBinderPreferences, saveActiveBinder, savePreferences } from './preferences'
 import type { Preferences } from './preferences'
 import { maxBinderFileSize, parseBinder, serializeBinder } from './binderTransfer'
 import type { BinderFile, BinderFileFormat } from './binderTransfer'
@@ -28,7 +28,7 @@ type WorkerResponse =
   | { type: 'results'; rows: Pocket[]; page: number; updatedAt: string | null;
       view: View; languages: string[]; edited: boolean; lastSlot: number; reservedSpreads: number;
       matchCount: number | null; binderMetadataReady: boolean; binderTags: string[];
-      activeBinderId: string; binders: SavedBinder[] }
+      activeBinderId: string; binders: SavedBinder[]; hasBinderCards: boolean; binderRemoval?: BinderRemoval }
   | { type: 'sync'; message: string }
   | { type: 'details'; scryfallId: string; details: PrintingDetails }
   | { type: 'error'; operation: CatalogRequest['type']; message: string; scryfallId?: string }
@@ -37,6 +37,12 @@ type Pocket = Printing | null
 type PageTurn = { direction: 'next' | 'previous'; previousCards: Pocket[] }
 type Selection = { card: Printing; from: number; finish?: never } | { card: Printing; from?: undefined; finish: OwnedFinish }
 type Preview = { card: Printing; details?: PrintingDetails; error?: string }
+// Capture the exact cards or binder when opening the dialog. Confirm sends that request to the worker.
+type RemovalConfirmation = {
+  message: string
+  action: string
+  request: Extract<CatalogRequest, BinderRemoval | { type: 'remove' }>
+}
 
 const languageNames = new Intl.DisplayNames(['en'], { type: 'language' })
 const languageLabels: Record<string, string> = {
@@ -84,6 +90,37 @@ function SideDrawer({ id, title, drawerRef, children }: {
       {children}
     </dialog>
   </>
+}
+
+function ConfirmRemoval({ confirmation, onCancel, onConfirm }: {
+  confirmation: RemovalConfirmation
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => { dialog.current?.showModal() }, [])
+
+  // Close the native dialog before React removes it so the browser can restore focus.
+  function cancel() {
+    dialog.current?.close()
+    onCancel()
+  }
+
+  return <dialog className="settings-dialog removal-dialog" ref={dialog} role="alertdialog"
+    aria-labelledby="removal-title" aria-describedby="removal-message" onCancel={(event) => {
+      event.preventDefault()
+      cancel()
+    }}>
+    <h2 id="removal-title">Are you sure?</h2>
+    <p id="removal-message">{confirmation.message}</p>
+    <div className="settings-actions">
+      <button type="button" autoFocus onClick={cancel}>Cancel</button>
+      <button type="button" className="danger-action" onClick={() => {
+        dialog.current?.close()
+        onConfirm()
+      }}>{confirmation.action}</button>
+    </div>
+  </dialog>
 }
 
 function PlayableInFilter({ value, onChange }: { value: string; onChange: (format: string) => void }) {
@@ -202,6 +239,7 @@ function BinderSheet({ cards, onPocket, selectedPocket, multiSelected, allowEmpt
             const image = card ? cardImages(card)[0] : undefined
             const isFoil = card?.ownedFinish === 'foil'
             const tags = card?.tags?.join(', ')
+            const isMultiSelected = card ? multiSelected?.(index) : undefined
             const printing = card?.set_code
               ? `${card.set_code.toUpperCase()} #${card.collector_number} · ${card.language.toUpperCase()}` : ''
             return (
@@ -213,9 +251,12 @@ function BinderSheet({ cards, onPocket, selectedPocket, multiSelected, allowEmpt
                 {tags && <span className="pocket-tags" aria-hidden="true">{tags}</span>}
                 {onPocket && (card || allowEmpty) && <button type="button" className="pocket-control" disabled={disabled}
                   aria-label={card ? `${card.name} ${printing}${isFoil ? ', foil' : ''}, pocket ${index + 1}${tags ? `, tags: ${tags}` : ''}` : `Empty pocket ${index + 1}`}
-                  aria-pressed={multiSelected ? multiSelected(index) : selectedPocket === index || undefined}
+                  aria-pressed={isMultiSelected ?? (selectedPocket === index || undefined)}
                   onClick={() => onPocket(index, card)}>
                   {!card && <span aria-hidden="true">+</span>}
+                  {isMultiSelected !== undefined && <span className="pocket-selection-mark" aria-hidden="true">
+                    {isMultiSelected && '✓'}
+                  </span>}
                 </button>}
               </figure>
             )
@@ -256,7 +297,7 @@ function App() {
   const [readingImport, setReadingImport] = useState(false)
   const busy = workerBusy || readingImport
   const [error, setError] = useState('')
-  const [transferStatus, setTransferStatus] = useState('')
+  const [binderStatus, setBinderStatus] = useState('')
   const [view, setView] = useState<View>('catalog')
   const [filters, setFilters] = useState(defaultFilters)
   const [binderFilterDraft, setBinderFilterDraft] = useState(defaultBinderFilters)
@@ -265,12 +306,15 @@ function App() {
   const [binderMetadataReady, setBinderMetadataReady] = useState(false)
   const [languages, setLanguages] = useState<string[]>([])
   const [selection, setSelection] = useState<Selection | null>(null)
+  // null means normal pocket behavior. An empty array means selection mode with zero cards chosen.
   const [selectedCards, setSelectedCards] = useState<SelectionTarget[] | null>(null)
   const [tagName, setTagName] = useState('')
   const [preview, setPreview] = useState<Preview | null>(null)
+  const [removalConfirmation, setRemovalConfirmation] = useState<RemovalConfirmation | null>(null)
   const [binderId, setBinderId] = useState(readActiveBinder)
   const acknowledgedBinder = useRef(binderId)
   const [binders, setBinders] = useState<SavedBinder[]>([])
+  const [hasBinderCards, setHasBinderCards] = useState(false)
   const activeBinder = binders.find((binder) => binder.id === binderId)
   const binderActionsDisabled = busy || !activeBinder
   const [binderNameForm, setBinderNameForm] = useState<'create' | 'rename' | null>(null)
@@ -302,15 +346,30 @@ function App() {
         pendingTurn.current = null
         setCards(data.rows)
         setBinders(data.binders)
+        setHasBinderCards(data.hasBinderCards)
         if (data.activeBinderId === pendingImport.current) {
           pendingImport.current = null
-          setTransferStatus('Binder imported.')
+          setBinderStatus('Binder imported.')
         }
         if (data.activeBinderId !== acknowledgedBinder.current) {
           acknowledgedBinder.current = data.activeBinderId
+          const next = readPreferences(data.activeBinderId)
           setBinderId(data.activeBinderId)
-          setPreferences(readPreferences(data.activeBinderId))
+          setPreferences(next)
           saveActiveBinder(data.activeBinderId)
+          if (!databaseLoaded) {
+            // The saved active ID no longer exists. Send the layout for the binder the worker opened.
+            worker.postMessage({ type: 'layout', pageSize: next.rows * next.columns, binderSorting: next.binderSorting })
+          }
+        }
+        if (data.binderRemoval) {
+          const { type, binderId: removedBinder } = data.binderRemoval
+          // The worker has committed the change. A cleared binder keeps its settings in local storage.
+          if (type === 'delete-binder') removeBinderPreferences(removedBinder)
+          setBinderStatus(type === 'clear-binder' ? 'All cards removed from the binder.' : 'Binder deleted.')
+          setCover(null)
+          setBinderNameForm(null)
+          setBinderFilterDraft(defaultBinderFilters)
         }
         setView(data.view)
         setLanguages(data.languages)
@@ -333,7 +392,7 @@ function App() {
       } else if (data.type === 'binder-export') {
         try {
           downloadBinder(data.file, data.format)
-          setTransferStatus(`Binder exported as ${data.format.toUpperCase()}.`)
+          setBinderStatus(`Binder exported as ${data.format.toUpperCase()}.`)
         } catch {
           setError('The binder file could not be downloaded.')
         }
@@ -352,7 +411,7 @@ function App() {
           ? { ...current, error: data.message } : current)
       } else {
         if (data.operation === 'import-binder' && pendingImport.current) {
-          removeImportedPreferences(pendingImport.current)
+          removeBinderPreferences(pendingImport.current)
           pendingImport.current = null
         }
         pendingTurn.current = null
@@ -393,7 +452,7 @@ function App() {
     if (!file || !worker || busy) return
     setReadingImport(true)
     setError('')
-    setTransferStatus('')
+    setBinderStatus('')
     try {
       if (file.size > maxBinderFileSize) throw new Error('Choose a binder file smaller than 10 MB.')
       const extension = file.name.split('.').pop()?.toLowerCase()
@@ -425,6 +484,12 @@ function App() {
   const spreadCount = Math.max(preferences.spreads, reservedSpreads, Math.floor(lastSlot / spreadSize) + 1)
   const filteredBinder = view === 'binder' && matchCount !== null
   const customBinder = view === 'binder' && !filteredBinder
+  // Match the owned copies by ID. Their positions on screen can change with filters and page turns.
+  const selectedIds = new Set(selectedCards?.map(({ collectionId }) => collectionId))
+  const unselectedVisibleCards = selectedCards && !cover ? cards.flatMap((card) => {
+    if (card?.collectionId === undefined || card.ownedSlot === undefined || selectedIds.has(card.collectionId)) return []
+    return [{ collectionId: card.collectionId, slot: card.ownedSlot }]
+  }) : []
   const totalBinderPages = spreadCount * binderPagesPerSpread
   const totalResultPages = Math.ceil((matchCount ?? 0) / spreadSize)
   const resultsRange = matchCount
@@ -474,6 +539,7 @@ function App() {
     if (busy) return
     setCover(null)
     setTurn(null)
+    setBinderStatus('')
     setSelectedCards(null)
     setSelection((current) => current?.from === undefined ? current : null)
     setBinderFilterDraft(defaultBinderFilters)
@@ -483,7 +549,7 @@ function App() {
   function applyBinderFilters(filters: BinderFilters) {
     setCover(null)
     setTurn(null)
-    setSelectedCards(null)
+    // Keep the current selection so cards can be gathered across different search results.
     requestPrintings({ type: 'filter-binder', filters: {
       query: filters.query.trim(),
       typeLine: filters.typeLine.trim(),
@@ -543,8 +609,8 @@ function App() {
       if (collectionId === undefined) return
       setSelectedCards((current) => {
         if (current === null) return current
-        return current.some((target) => target.slot === slot)
-          ? current.filter((target) => target.slot !== slot)
+        return current.some((target) => target.collectionId === collectionId)
+          ? current.filter((target) => target.collectionId !== collectionId)
           : [...current, { slot, collectionId }]
       })
       return
@@ -563,16 +629,42 @@ function App() {
   }
 
   function removeSelectedCard() {
-    if (selection?.from === undefined || selection.card.collectionId === undefined) return
-    if (!window.confirm(`Remove ${selection.card.name} from the binder?`)) return
-    requestPrintings({ type: 'remove', targets: [{ slot: selection.from, collectionId: selection.card.collectionId }] })
+    if (!activeBinder || selection?.from === undefined || selection.card.collectionId === undefined) return
+    setRemovalConfirmation({
+      message: `Remove ${selection.card.name} from “${activeBinder.name}”?`,
+      action: 'Remove Card',
+      request: { type: 'remove', targets: [{ slot: selection.from, collectionId: selection.card.collectionId }] },
+    })
   }
 
   function removeSelectedCards() {
-    if (!selectedCards?.length) return
+    if (!activeBinder || !selectedCards?.length) return
     const count = selectedCards.length
-    if (!window.confirm(`Remove ${count} selected ${count === 1 ? 'card' : 'cards'} from the binder?`)) return
-    requestPrintings({ type: 'remove', targets: selectedCards })
+    setRemovalConfirmation({
+      message: `Remove ${count} selected ${count === 1 ? 'card' : 'cards'} from “${activeBinder.name}”?`,
+      action: 'Remove Selected',
+      request: { type: 'remove', targets: selectedCards },
+    })
+  }
+
+  function confirmBinderRemoval(type: BinderRemoval['type']) {
+    if (!activeBinder || busy) return
+    if (type === 'clear-binder') {
+      setRemovalConfirmation({
+        message: `Remove every card from “${activeBinder.name}”? This keeps the binder and its settings.`,
+        action: 'Remove All Cards',
+        request: { type, binderId },
+      })
+      return
+    }
+    const next = binders.find((binder) => binder.id !== binderId)
+    // The worker needs the next binder's settings to render its pockets and sorted results.
+    const { rows, columns, binderSorting } = readPreferences(next?.id)
+    setRemovalConfirmation({
+      message: `Permanently delete “${activeBinder.name}” and all of its cards?${next ? '' : ' A new empty binder will be created.'}`,
+      action: 'Delete Binder',
+      request: { type, binderId, nextBinder: next && { id: next.id, pageSize: rows * columns, binderSorting } },
+    })
   }
 
   return (
@@ -634,7 +726,7 @@ function App() {
             }}>Rename Binder</button>
             {(['json', 'csv'] as const).map((format) => (
               <button key={format} type="button" disabled={binderActionsDisabled} onClick={() => {
-                setTransferStatus('')
+                setBinderStatus('')
                 requestPrintings({ type: 'export-binder', binderId, format, preferences })
               }}>Export {format.toUpperCase()}</button>
             ))}
@@ -645,8 +737,6 @@ function App() {
                 event.currentTarget.value = ''
                 void importBinderFile(file)
               }} />
-            {transferStatus && <p role="status">{transferStatus}</p>}
-            {error && <p role="alert">{error}</p>}
             {binderNameForm && <form className="catalog-filters binder-name-form" onSubmit={(event) => {
               event.preventDefault()
               const name = binderName.trim()
@@ -667,6 +757,14 @@ function App() {
               </button>
               <button type="button" onClick={() => setBinderNameForm(null)}>Cancel</button>
             </form>}
+            <div className="binder-removal-actions">
+              <button type="button" className="danger-action" disabled={binderActionsDisabled || !hasBinderCards}
+                onClick={() => confirmBinderRemoval('clear-binder')}>Remove All Cards</button>
+              <button type="button" className="danger-action" disabled={binderActionsDisabled}
+                onClick={() => confirmBinderRemoval('delete-binder')}>Delete Binder</button>
+            </div>
+            {binderStatus && <p role="status">{binderStatus}</p>}
+            {error && <p role="alert">{error}</p>}
           </div>
         </SideDrawer>
         <SideDrawer id="filter-drawer" title="Filters" drawerRef={filterDrawer}>
@@ -792,7 +890,7 @@ function App() {
             {busy ? 'Loading…' : !activeBinder ? null : view === 'catalog'
               ? (resultsRange ? `Showing printings ${resultsRange}` : 'No matching printings.')
               : filteredBinder ? (resultsRange ? `Showing cards ${resultsRange}` : 'No matching binder cards.')
-              : selectedCards ? 'Select cards on any binder page.' : 'Select a card to move it, or use Select Cards for multiple cards.'}
+              : !selection && !selectedCards ? 'Select a card to move it.' : null}
           </p>
         </div>
         {view === 'binder' && selection && <div className="binder-selection">
@@ -817,7 +915,11 @@ function App() {
           if (turn || !selectedCards.length || !tagName.trim()) return
           requestPrintings({ type: 'tag', targets: selectedCards, tag: tagName.trim() })
         }}>
-          <p role="status">{selectedCards.length} selected</p>
+          <p role="status">{selectedCards.length} {selectedCards.length === 1 ? 'card' : 'cards'} selected</p>
+          <button type="button" disabled={busy || Boolean(turn) || !unselectedVisibleCards.length}
+            onClick={() => setSelectedCards([...selectedCards, ...unselectedVisibleCards])}>
+            {filteredBinder ? 'Select All on Page' : 'Select All on Spread'}
+          </button>
           <label>Tag <input value={tagName} maxLength={40} disabled={busy}
             onChange={(event) => setTagName(event.target.value)} /></label>
           <button type="submit" disabled={busy || Boolean(turn) || !selectedCards.length || !tagName.trim()}>Add Tag</button>
@@ -849,7 +951,7 @@ function App() {
           </form>}
           {view === 'binder' && !selection && !selectedCards && <>
             {customBinder && <button type="button" disabled={busy || Boolean(turn)} onClick={addSpread}>Add Spread</button>}
-            <button type="button" disabled={busy || Boolean(turn) || Boolean(cover) || (filteredBinder && matchCount === 0)}
+            <button type="button" disabled={busy || Boolean(turn) || Boolean(cover) || lastSlot < 0 || matchCount === 0}
               onClick={() => {
                 setTagName('')
                 setSelectedCards([])
@@ -870,8 +972,10 @@ function App() {
               <BinderSheet key={side} cards={sheetCards(cards, side, pageSize)} rows={rows} columns={columns} disabled={busy || Boolean(turn)}
                 pageNumber={page * binderPagesPerSpread + side + 1} allowEmpty={view === 'binder' && Boolean(selection)}
                 selectedPocket={selection?.from === undefined ? undefined : selection.from - page * spreadSize - side * pageSize}
-                multiSelected={selectedCards ? (index) => selectedCards.some((target) =>
-                  target.collectionId === cards[side * pageSize + index]?.collectionId) : undefined}
+                multiSelected={selectedCards ? (index) => {
+                  const id = cards[side * pageSize + index]?.collectionId
+                  return id !== undefined && selectedIds.has(id)
+                } : undefined}
                 onPocket={(index, card) => choosePocket(card?.ownedSlot ?? page * spreadSize + side * pageSize + index, card)} />
             ))}
             {turn && (
@@ -895,6 +999,12 @@ function App() {
         </div>
       </main>
       {settingsOpen && <Settings preferences={preferences} onSave={applySettings} onClose={() => setSettingsOpen(false)} />}
+      {removalConfirmation && <ConfirmRemoval confirmation={removalConfirmation}
+        onCancel={() => setRemovalConfirmation(null)} onConfirm={() => {
+          setRemovalConfirmation(null)
+          setBinderStatus('')
+          requestPrintings(removalConfirmation.request)
+        }} />}
       {preview && <CardPreview key={preview.card.scryfall_id} preview={preview} onClose={() => setPreview(null)}
         onAdd={(finish) => {
           setSelection({ card: preview.card, finish })
