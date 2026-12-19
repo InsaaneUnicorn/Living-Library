@@ -86,7 +86,9 @@ async function openCatalog() {
         quantity INTEGER NOT NULL CHECK (quantity > 0),
         finish TEXT NOT NULL,
         condition TEXT NOT NULL,
-        binder TEXT NOT NULL
+        binder TEXT NOT NULL,
+        slot INTEGER CHECK (slot >= 0),
+        owned_language TEXT
       );
       CREATE TABLE IF NOT EXISTS binder_page_reserve (
         binder TEXT PRIMARY KEY,
@@ -98,8 +100,12 @@ async function openCatalog() {
         PRIMARY KEY (collection_id, tag)
       );
     `)
-    if (!collection.selectObjects('PRAGMA table_info(collection_entries)').some((column) => column.name === 'slot')) {
+    const collectionColumns = collection.selectObjects('PRAGMA table_info(collection_entries)')
+    if (!collectionColumns.some((column) => column.name === 'slot')) {
       collection.exec('ALTER TABLE collection_entries ADD COLUMN slot INTEGER CHECK (slot >= 0)')
+    }
+    if (!collectionColumns.some((column) => column.name === 'owned_language')) {
+      collection.exec('ALTER TABLE collection_entries ADD COLUMN owned_language TEXT')
     }
     collection.exec(`
       CREATE UNIQUE INDEX IF NOT EXISTS collection_slot ON collection_entries (binder, slot);
@@ -412,7 +418,7 @@ function collectionRows({ catalog, collection }: Awaited<ReturnType<typeof openC
     : ''
   const ordering = tagOrder ? `first_tag IS NULL, first_tag COLLATE NOCASE ${tagOrder === 'desc' ? 'DESC' : 'ASC'}, slot` : 'slot'
   const entries = collection.selectObjects(
-    `SELECT id, scryfall_id, slot, finish,
+    `SELECT id, scryfall_id, slot, finish, quantity, owned_language,
             (SELECT json_group_array(tag) FROM collection_tags WHERE collection_id = collection_entries.id) AS tags${firstTag}
      FROM collection_entries WHERE ${conditions.join(' AND ')} ORDER BY ${ordering}`,
     values,
@@ -436,7 +442,8 @@ function collectionRows({ catalog, collection }: Awaited<ReturnType<typeof openC
     return { ...(card ?? {
       id: entry.id, scryfall_id: entry.scryfall_id, name: 'Printing unavailable',
       set_code: '', collector_number: '', language: '', image_uris: null,
-    }), ownedFinish: entry.finish, collectionId: entry.id, ownedSlot: entry.slot, tags: JSON.parse(String(entry.tags)) }
+    }), language: entry.owned_language ?? card?.language ?? '', ownedFinish: entry.finish, ownedQuantity: entry.quantity,
+    collectionId: entry.id, ownedSlot: entry.slot, tags: JSON.parse(String(entry.tags)) }
   })
   return { rows, matchCount: visibleEntries.length }
 }
@@ -540,7 +547,8 @@ function printingDetails({ catalog, collection }: Awaited<ReturnType<typeof open
   const owned = collection.selectObject(
     `SELECT coalesce(sum(quantity), 0) AS total,
             coalesce(sum(quantity) FILTER (WHERE finish = 'foil'), 0) AS foil,
-            coalesce(sum(quantity) FILTER (WHERE finish = 'nonfoil'), 0) AS nonfoil
+            coalesce(sum(quantity) FILTER (WHERE finish = 'nonfoil'), 0) AS nonfoil,
+            coalesce(sum(quantity) FILTER (WHERE finish = 'etched'), 0) AS etched
      FROM collection_entries WHERE scryfall_id = ?`, [id],
   )
   return {
@@ -553,6 +561,7 @@ function printingDetails({ catalog, collection }: Awaited<ReturnType<typeof open
     owned: Number(owned?.total ?? 0),
     ownedFoil: Number(owned?.foil ?? 0),
     ownedNonfoil: Number(owned?.nonfoil ?? 0),
+    ownedEtched: Number(owned?.etched ?? 0),
   }
 }
 
@@ -702,12 +711,13 @@ function exportBinder(collection: Database, request: Extract<CatalogRequest, { t
   const name = collection.selectValue('SELECT name FROM saved_binders WHERE id = ?', [binderId])
   if (typeof name !== 'string') throw new Error('This binder could not be found.')
   const cards: BinderFileCard[] = collection.selectObjects(
-    `SELECT scryfall_id, slot, quantity, finish, condition,
+    `SELECT scryfall_id, slot, quantity, finish, condition, owned_language,
             (SELECT json_group_array(tag) FROM collection_tags WHERE collection_id = collection_entries.id) AS tags
      FROM collection_entries WHERE binder = ? ORDER BY slot, id`, [binderId],
   ).map((row) => ({
     scryfallId: String(row.scryfall_id), slot: row.slot == null ? null : Number(row.slot), quantity: Number(row.quantity),
     finish: row.finish as OwnedFinish, condition: String(row.condition), tags: JSON.parse(String(row.tags)),
+    ...(typeof row.owned_language === 'string' ? { language: row.owned_language } : {}),
   }))
   const reservedSpreads = Number(collection.selectValue(
     'SELECT spreads FROM binder_page_reserve WHERE binder = ?', [binderId],
@@ -724,9 +734,9 @@ function importBinder(collection: Database, binderId: string, file: BinderFile) 
     })
     for (const card of file.cards) {
       const id = collection.selectValue(
-        `INSERT INTO collection_entries (scryfall_id, slot, quantity, finish, condition, binder)
-         VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
-        [card.scryfallId, card.slot, card.quantity, card.finish, card.condition, binderId],
+        `INSERT INTO collection_entries (scryfall_id, slot, quantity, finish, condition, binder, owned_language)
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        [card.scryfallId, card.slot, card.quantity, card.finish, card.condition, binderId, card.language ?? null],
       )
       for (const tag of card.tags) {
         collection.exec({

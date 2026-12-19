@@ -18,6 +18,7 @@ type Printing = {
   language: string
   image_uris: string | null
   ownedFinish?: OwnedFinish
+  ownedQuantity?: number
   collectionId?: number
   ownedSlot?: number
   tags?: string[]
@@ -62,7 +63,9 @@ function cardImages(card: Printing, fullSize = false): string[] {
   }
 }
 
-const finishLabels: Record<OwnedFinish, string> = { nonfoil: 'Nonfoil', foil: 'Foil', unspecified: 'Unspecified' }
+const finishLabels: Record<OwnedFinish, string> = {
+  nonfoil: 'Nonfoil', foil: 'Foil', etched: 'Etched', unspecified: 'Unspecified',
+}
 const legalityLabels: Record<string, string> = {
   legal: 'Legal', restricted: 'Restricted', banned: 'Banned', not_legal: 'Not legal',
 }
@@ -197,7 +200,7 @@ function CardPreview({ preview, onClose, onAdd }: {
           {details && <>
             <CardLegalities details={details} />
             <p><strong>You own {details.owned} {details.owned === 1 ? 'copy' : 'copies'} of this printing.</strong></p>
-            <p>{details.ownedNonfoil} nonfoil · {details.ownedFoil} foil</p>
+            <p>{details.ownedNonfoil} nonfoil · {details.ownedFoil} foil{details.ownedEtched > 0 && ` · ${details.ownedEtched} etched`}</p>
             <label className="preview-finish">Finish to add <select value={selectedFinish}
               onChange={(event) => setFinish(event.target.value as OwnedFinish)}>
               {details.finishes.map((value) => <option key={value} value={value}>{finishLabels[value]}</option>)}
@@ -237,20 +240,22 @@ function BinderSheet({ cards, onPocket, selectedPocket, multiSelected, allowEmpt
             const index = row * columns + column
             const card = cards[index] ?? null
             const image = card ? cardImages(card)[0] : undefined
-            const isFoil = card?.ownedFinish === 'foil'
+            const finish = card?.ownedFinish === 'foil' || card?.ownedFinish === 'etched' ? finishLabels[card.ownedFinish] : ''
+            const quantity = card?.ownedQuantity ?? 1
+            const badge = [finish, quantity > 1 ? `×${quantity}` : ''].filter(Boolean).join(' ')
             const tags = card?.tags?.join(', ')
             const isMultiSelected = card ? multiSelected?.(index) : undefined
-            const printing = card?.set_code
-              ? `${card.set_code.toUpperCase()} #${card.collector_number} · ${card.language.toUpperCase()}` : ''
+            const printing = [card?.set_code ? `${card.set_code.toUpperCase()} #${card.collector_number}` : '',
+              card?.language.toUpperCase()].filter(Boolean).join(' · ')
             return (
               <figure className="card-pocket" key={column} title={card ? `${card.name} · ${printing}${tags ? ` · Tags: ${tags}` : ''}` : undefined}>
                 {card && <figcaption><strong>{card.name}</strong><small>{printing}</small></figcaption>}
                 {image && <img key={image} src={image} alt="" loading="lazy" crossOrigin="anonymous"
                   onError={(event) => { event.currentTarget.hidden = true }} />}
-                {isFoil && <span className="foil-badge">Foil</span>}
+                {badge && <span className={`pocket-badge${finish ? ' pocket-badge-foil' : ''}`}>{badge}</span>}
                 {tags && <span className="pocket-tags" aria-hidden="true">{tags}</span>}
                 {onPocket && (card || allowEmpty) && <button type="button" className="pocket-control" disabled={disabled}
-                  aria-label={card ? `${card.name} ${printing}${isFoil ? ', foil' : ''}, pocket ${index + 1}${tags ? `, tags: ${tags}` : ''}` : `Empty pocket ${index + 1}`}
+                  aria-label={card ? `${card.name} ${printing}${finish ? `, ${finish}` : ''}${quantity > 1 ? `, ${quantity} copies` : ''}, pocket ${index + 1}${tags ? `, tags: ${tags}` : ''}` : `Empty pocket ${index + 1}`}
                   aria-pressed={isMultiSelected ?? (selectedPocket === index || undefined)}
                   onClick={() => onPocket(index, card)}>
                   {!card && <span aria-hidden="true">+</span>}
@@ -384,7 +389,7 @@ function App() {
         setBinderTags(data.binderTags)
         setPage(data.page)
         setUpdatedAt(data.updatedAt)
-        setBusy(false)
+        setBusy(pendingImport.current !== null)
         if (!databaseLoaded) {
           databaseLoaded = true
           checkForUpdates()
@@ -449,7 +454,7 @@ function App() {
 
   async function importBinderFile(file: File | undefined) {
     const worker = workerRef.current
-    if (!file || !worker || busy) return
+    if (!file || !worker || busy || pendingImport.current) return
     setReadingImport(true)
     setError('')
     setBinderStatus('')
@@ -457,7 +462,7 @@ function App() {
       if (file.size > maxBinderFileSize) throw new Error('Choose a binder file smaller than 10 MB.')
       const extension = file.name.split('.').pop()?.toLowerCase()
       if (extension !== 'json' && extension !== 'csv') throw new Error('Choose a JSON or CSV binder file.')
-      const imported = parseBinder(await file.text(), extension)
+      const imported = parseBinder(await file.text(), extension, file.name)
       const id = crypto.randomUUID()
       try {
         savePreferences(imported.preferences, id)
@@ -730,7 +735,9 @@ function App() {
                 requestPrintings({ type: 'export-binder', binderId, format, preferences })
               }}>Export {format.toUpperCase()}</button>
             ))}
-            <button type="button" disabled={binderActionsDisabled} onClick={() => importInput.current?.click()}>Import Binder</button>
+            <button type="button" disabled={binderActionsDisabled} aria-describedby="binder-import-help"
+              onClick={() => importInput.current?.click()}>Import Binder</button>
+            <p id="binder-import-help">For Archidekt CSVs, select Quantity, Foil and Scryfall ID when exporting. Add Condition, Language and Tags to keep those details.</p>
             <input ref={importInput} type="file" accept=".json,.csv,application/json,text/csv" hidden
               onChange={(event) => {
                 const file = event.currentTarget.files?.[0]
@@ -894,7 +901,7 @@ function App() {
           </p>
         </div>
         {view === 'binder' && selection && <div className="binder-selection">
-          <p role="status">{selection.from === undefined ? 'Choose an empty pocket for' : 'Choose a pocket to move or swap'} <strong>{selection.card.name}</strong>{(selection.finish ?? selection.card.ownedFinish) === 'foil' ? ' (foil)' : ''}.</p>
+          <p role="status">{selection.from === undefined ? 'Choose an empty pocket for' : 'Choose a pocket to move or swap'} <strong>{selection.card.name}</strong>{(selection.finish ?? selection.card.ownedFinish) === 'foil' ? ' (foil)' : selection.card.ownedFinish === 'etched' ? ' (etched)' : ''}.</p>
           {selection.from === undefined && <span>{selection.card.set_code.toUpperCase()} #{selection.card.collector_number}</span>}
           <button type="button" disabled={busy || Boolean(turn)} onClick={addSpread}>Add Pages</button>
           {selection.from !== undefined && !cover && Math.floor(selection.from / spreadSize) === page &&

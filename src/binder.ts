@@ -8,7 +8,7 @@ export const binderPagesPerSpread = 2
 export const binderSpreadSize = binderPageSize * binderPagesPerSpread
 
 export type View = 'catalog' | 'binder'
-export type OwnedFinish = 'foil' | 'nonfoil' | 'unspecified'
+export type OwnedFinish = 'foil' | 'nonfoil' | 'etched' | 'unspecified'
 // A collection ID identifies the owned copy. The saved slot lets the worker detect a move after selection.
 export type SelectionTarget = { slot: number; collectionId: number }
 export const defaultBinderId = 'main'
@@ -56,6 +56,7 @@ export type PrintingDetails = {
   owned: number
   ownedFoil: number
   ownedNonfoil: number
+  ownedEtched: number
 }
 
 export type CatalogFilters = {

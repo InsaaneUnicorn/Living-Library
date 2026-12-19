@@ -104,8 +104,24 @@ See [Chrome’s web app instructions for Android](https://support.google.com/chr
 - In **My Binders**, select a binder and click **Export JSON** or **Export CSV**.
   Backups include pocket positions, tags, finishes, cover settings, and sort
   priorities. Artwork loads from the local catalog’s matching printing.
-- Use **Import Binder** to restore an export as a separate binder. CSV imports
-  expect Living Library’s CSV headers.
+- Use **Import Binder** to restore a Living Library backup or import an
+  Archidekt collection CSV into a separate binder.
+
+### Import from Archidekt
+
+1. In Archidekt's **Collection**, open **Export** and choose CSV. Check
+   **Quantity**, **Scryfall ID**, and **Foil**. Add **Condition**, **Language**,
+   and **Tags** to bring those details along. **Card Name** makes the CSV easier
+   to read. Scryfall ID identifies the printing, and extra columns are ignored.
+2. In Living Library, open **My Binders → Import Binder** and select the CSV.
+   The file name becomes the new binder's name. Each CSV row uses one pocket
+   and keeps its quantity. Artwork loads when the printing is available in the
+   local catalog.
+
+Archidekt has no pocket field. To specify positions, add an optional **Slot**
+column to the CSV. Slot `0` is the first pocket, `1` the second, and so on
+across pages. Leave slots blank to fill the first available pockets in CSV
+order. Each explicit slot must be unique.
 
 Binders are stored locally on each device and browser profile. Use export and
 import to move them between devices. Save a backup before clearing app data or
