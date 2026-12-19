@@ -111,6 +111,17 @@ Binders are stored locally on each device and browser profile. Use export and
 import to move them between devices. Save a backup before clearing app data or
 switching to a different hosting address.
 
+### How to import from Arkideckt
+Select the following fields in Arkedeckt when you Export:
+- Quantity
+- Card Name
+- Foil
+- Condition
+- Language
+- Tags
+- Scryfall ID
+Now you can just import that file into Living Library as normal. It will create a whole new binder instead of adding it to a binder that already exists.
+
 ## Credits
 
 The recolored [Book Open icon](https://fontawesome.com/icons/book-open?f=classic&s=solid)
